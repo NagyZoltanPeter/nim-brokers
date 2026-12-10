@@ -92,6 +92,12 @@ const
     ## (`BROKERS_FFI_SKIP_SCHEMA_CHECK` / `<LIB>_SKIP_SCHEMA_CHECK`) is set.
     ## Wrappers treat it as success.
 
+  ApiShutdownOnLibThread* = -2'i32
+    ## `<lib>_shutdown` only (function-local, NOT part of the status space
+    ## above): called on one of the context's own library threads — inside one
+    ## of its event / async-response callbacks, or from a provider. Nothing was
+    ## torn down. Named so the runtime and every wrapper agree on the value.
+
 # ---------------------------------------------------------------------------
 # Wire-convention version
 # ---------------------------------------------------------------------------

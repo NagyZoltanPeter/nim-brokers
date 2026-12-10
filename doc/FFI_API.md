@@ -820,6 +820,35 @@ the registry.
 
 Foreign callers only need to call `<lib>_shutdown(ctx)`.
 
+| Return | Meaning |
+|---:|---|
+| `0` | context torn down (also when the `shutdownRequest` provider failed — see below) |
+| `-1` | unknown context, or already shut down |
+| `-2` | called on one of the context's **own** library threads — from inside its event or `_callAsync` response callback (delivery thread), or from a provider (processing thread). Nothing is torn down; the context keeps working. Also returned while another thread's `_shutdown` of that context is in progress (never `-1` there), so a wrapper never mistakes it for "torn down" and frees the running callback. |
+
+`-2` exists because `_shutdown` joins both library threads and frees the state
+they run on. Called on the delivery thread it would join itself: on POSIX
+`pthread_join` returns `EDEADLK`, the teardown carries on, and the delivery thread
+returns from the callback into freed memory (a use-after-free); on Windows
+`WaitForSingleObject` on its own handle never returns. To shut a context down in
+reaction to a callback, signal another thread and call `_shutdown` there once the
+callback has returned. Shutting down a **different** context from a callback is
+fine. Gated by `test/test_api_shutdown_from_callback.nim`.
+
+The generated wrappers' `shutdown()` / `Close()` (void in every language) treat
+`-2` as "not torn down" and keep their context, so the destructor / `Drop` /
+finalizer / `__del__`, or a later call from another thread, still tears it down:
+
+| Wrapper | On `-2` |
+|---|---|
+| C++ `shutdown()` | event dispatchers already detached (they are cleared before the C call, as on every path); `ctx_` kept |
+| Python `shutdown()` | no-op: `_ctx` and handlers kept |
+| Rust `shutdown()` | no-op: `ctx` kept, event closures **not** dropped (the running callback is one of them). Closures are dropped only on `0` |
+| Go `Close()` | no-op: `ctx` and cgo handles kept. `l.mu` is not held across the C call (it joins the delivery thread, where a callback may itself call `Close()`); handles are dropped only on `0` |
+
+Gated by `test_shutdown_from_own_callback_keeps_context` in each typemappingtestlib
+parity suite.
+
 #### Where the provider runs in the teardown sequence
 
 The invocation sits at a deliberate point in `<lib>_shutdown` (issue #49):
@@ -1590,7 +1619,9 @@ inside `cb` — including `<lib>_callAsync` again — without deadlock.
 Calling the **synchronous** `<lib>_call` from inside `cb` is also safe but
 blocks the delivery thread (head-of-line stalls other callbacks); prefer
 `<lib>_callAsync` from within a callback. Callbacks for one context are
-serialized (one delivery thread per context).
+serialized (one delivery thread per context). `<lib>_shutdown` of the
+callback's own context is the one exception: it returns `-2` and does nothing
+(see [Shutdown](#shutdown)).
 
 **Buffer ownership.** `reqBuf` follows the same rule as `<lib>_call`:
 allocate it with `<lib>_allocBuffer`; ownership transfers into the library
@@ -1929,6 +1960,9 @@ Recommended practice:
 - avoid blocking the delivery thread for long periods
 - treat `userData` lifetime as owned by the foreign side; unregister the
   listener before destroying the object referenced by that pointer
+- do not shut down the callback's own context from inside it:
+  `<lib>_shutdown(ctx)` returns `-2` there and does nothing (see
+  [Shutdown](#shutdown))
 
 For generated C++ wrappers, `userData` is managed internally by the dispatcher.
 For generated Python wrappers, the ownership signal is surfaced as the first

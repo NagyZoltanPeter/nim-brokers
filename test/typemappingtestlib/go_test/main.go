@@ -344,6 +344,31 @@ func test_void_ping_event() {
 	lib.Close()
 }
 
+// Close() from inside the context's own callback: the library refuses (-2, it
+// would join the calling delivery thread). The wrapper must keep the ctx and
+// its handles so a later Close() from this goroutine tears the context down.
+func test_shutdown_from_own_callback_keeps_context() {
+	lib := newLib()
+	lib.CreateContext()
+	ctx := lib.Ctx()
+
+	after := &safeList[uint32]{}
+	lib.OnVoidPing(func() {
+		lib.Close()
+		after.push(lib.Ctx())
+	})
+
+	lib.VoidActionRequest("trigger") // provider emits VoidPing
+	check(waitFor(func() bool { return after.size() >= 1 }), "callback ran")
+
+	checkEq(after.at(0), ctx, "ctx kept after refused Close")
+	check(lib.ValidContext(), "context still valid")
+	_, err := lib.VoidActionRequest("go")
+	check(err == nil, "context still serves requests")
+	lib.Close()
+	check(!lib.ValidContext(), "context closed")
+}
+
 // ============================================================================
 // TestEvents
 // ============================================================================
@@ -2680,6 +2705,7 @@ func main() {
 	runTest("test_primitive_simple_int_event", test_primitive_simple_int_event)
 	runTest("test_void_action_request", test_void_action_request)
 	runTest("test_void_ping_event", test_void_ping_event)
+	runTest("test_shutdown_from_own_callback_keeps_context", test_shutdown_from_own_callback_keeps_context)
 
 	fmt.Println("\n--- TestContextSeparation ---")
 	runTest("test_context_independent_counters", test_context_independent_counters)

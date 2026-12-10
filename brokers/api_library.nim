@@ -768,6 +768,14 @@ proc registerBrokerLibraryCborImpl(
           deliveryReady: Atomic[int]
           processingErrorMessage: cstring
           deliveryErrorMessage: cstring
+          # `getThreadId()` of this context's own threads, stored by each thread
+          # as its first act. `_shutdown` refuses to run on either of them: it
+          # joins both threads and frees this arg, so a call from a foreign
+          # callback (delivery thread) or a provider (processing thread) would
+          # join itself — `EDEADLK` ignored on POSIX, then a use-after-free once
+          # the callback returns into the poll loop; a hang on Windows.
+          procThreadId: Atomic[int]
+          delivThreadId: Atomic[int]
           # Part C — buffer courier. `courier` is allocated in
           # `_createContext` and freed in `_shutdown`. `courierSignal` is
           # the processing thread's broker dispatch signal, published by
@@ -795,6 +803,11 @@ proc registerBrokerLibraryCborImpl(
           procThread: Thread[ptr `procThreadArgIdent`]
           delivThread: Thread[ptr `procThreadArgIdent`]
           arg: ptr `procThreadArgIdent`
+          # Copies of `arg.procThreadId` / `arg.delivThreadId`, taken once both
+          # threads are ready. `_shutdown` reads these (not `arg`, which it frees
+          # before unlinking the entry) to refuse a call from either thread.
+          procThreadId: int
+          delivThreadId: int
           # Admission gate for the FOREIGN entry points (`_call`, `_callAsync`,
           # `_subscribe`, `_releaseInstance`). `_shutdown` clears it first thing,
           # so nothing new enters while teardown runs.
@@ -1314,6 +1327,7 @@ proc registerBrokerLibraryCborImpl(
   result.add(
     quote do:
       proc `delivThreadProcIdent`(arg: ptr `procThreadArgIdent`) {.thread.} =
+        arg.delivThreadId.store(getThreadId(), moRelease)
         setThreadBrokerContext(arg.ctx)
 
         # Publish this thread's broker dispatch signal so the processing
@@ -1560,6 +1574,7 @@ proc registerBrokerLibraryCborImpl(
   result.add(
     quote do:
       proc `procThreadProcIdent`(arg: ptr `procThreadArgIdent`) {.thread.} =
+        arg.procThreadId.store(getThreadId(), moRelease)
         setThreadBrokerContext(arg.ctx)
 
         when compiles(setupProviders(arg.ctx).isErr()):
@@ -1984,6 +1999,12 @@ proc registerBrokerLibraryCborImpl(
           deallocShared(entry)
           return 0'u32
 
+        # Both threads reported ready, so both stored their ids (first act,
+        # before the ready store). Copy them into the entry, which `_shutdown`
+        # reads under `ctxsLock` — unlike `arg`, the entry outlives every
+        # lookup (it is unlinked under the lock before it is freed).
+        entry.procThreadId = arg.procThreadId.load(moAcquire)
+        entry.delivThreadId = arg.delivThreadId.load(moAcquire)
         withLock `ctxsLockIdent`:
           `ctxsIdent`.add(entry)
         return uint32(bctx)
@@ -1993,13 +2014,30 @@ proc registerBrokerLibraryCborImpl(
       ): int32 {.exportc: `shutdownFuncNameLit`, cdecl, dynlib.} =
         ensureForeignThreadGc()
         var entryToShutdown: ptr `ctxEntryIdent` = nil
+        var onOwnThread = false
+        let selfId = getThreadId()
         withLock `ctxsLockIdent`:
           for i in 0 ..< `ctxsIdent`.len:
             let e = `ctxsIdent`[i]
-            if uint32(e.ctx) == ctx and e.active:
+            if uint32(e.ctx) != ctx:
+              continue
+            # Called from this context's own delivery thread (inside a foreign
+            # event / async-response callback) or processing thread: we would
+            # join the calling thread and free state it returns into. Refuse,
+            # leaving the context untouched. See `procThreadId`. Checked
+            # whether or not the entry is still `active`: while another thread's
+            # `_shutdown` is joining us, a callback must get -2, not -1 — a
+            # wrapper reads -1 as "torn down" and would free the very closure
+            # that is running (Rust drops its event holders on that path).
+            if selfId == e.delivThreadId or selfId == e.procThreadId:
+              onOwnThread = true
+              break
+            if e.active:
               e.active = false
               entryToShutdown = e
               break
+        if onOwnThread:
+          return ApiShutdownOnLibThread
         if entryToShutdown.isNil:
           return -1'i32
 

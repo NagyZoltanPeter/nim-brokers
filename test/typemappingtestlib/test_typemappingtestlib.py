@@ -93,6 +93,29 @@ class TestLifecycle(unittest.TestCase):
         lib.shutdown()
         lib.shutdown()  # second call is a no-op
 
+    def test_shutdown_from_own_callback_keeps_context(self):
+        # The library refuses _shutdown on the context's own delivery thread
+        # (-2); the wrapper must keep the context so a later shutdown() from
+        # this thread still tears it down.
+        lib = _make_lib()
+        ctx = lib.ctx
+        ev = threading.Event()
+        after = []
+
+        def cb(owner):
+            owner.shutdown()
+            after.append(owner.ctx)
+            ev.set()
+
+        lib.on_void_ping(cb)
+        lib.void_action_request("trigger")  # provider emits VoidPing
+        self.assertTrue(ev.wait(2.0))
+        self.assertEqual(after, [ctx])  # refused: ctx kept
+        self.assertTrue(lib)
+        self.assertTrue(lib.echo_request("still alive").is_ok())
+        lib.shutdown()
+        self.assertFalse(lib)
+
     def test_double_create_returns_err(self):
         lib = _make_lib()
         try:
