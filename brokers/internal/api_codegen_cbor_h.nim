@@ -112,7 +112,11 @@ proc generateCborCHeaderFile*(
   h.add("uint32_t " & p & "createContext(char** errOut);\n\n")
   h.add(
     "/* Tear down a context. Returns 0 on success, -1 if the context was\n" &
-      " * not found or already shut down. */\n"
+      " * not found or already shut down, " & $ApiShutdownOnLibThread &
+      " if called on one of that context's\n" &
+      " * own library threads -- i.e. from inside one of its event or async\n" &
+      " * response callbacks. -2 leaves the context untouched; shut it down\n" &
+      " * from another thread once the callback has returned. */\n"
   )
   h.add("int32_t " & p & "shutdown(uint32_t ctx);\n\n")
   h.add(

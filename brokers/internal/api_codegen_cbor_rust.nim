@@ -932,9 +932,20 @@ proc generateCborRustFile*(
 
   rs.add("    pub fn shutdown(&mut self) {\n")
   rs.add("        if self.ctx != 0 {\n")
-  rs.add("            unsafe { " & p & "shutdown(self.ctx); }\n")
-  rs.add("            // C broker has finished dispatching; safe to free closures.\n")
-  rs.add("            drop_cbor_event_holders_for_ctx(self.ctx);\n")
+  # -2: called from inside one of this context's own callbacks — the library
+  # refused (it would join the calling thread). Must be a full no-op: the
+  # running callback is one of the closures `drop_cbor_event_holders_for_ctx`
+  # frees. Keep the ctx so Drop / a later shutdown() tears down.
+  rs.add("            let rc = unsafe { " & p & "shutdown(self.ctx) };\n")
+  rs.add("            if rc == " & $ApiShutdownOnLibThread & " { return; }\n")
+  # Only a 0 (this call tore the context down, callbacks joined) makes freeing
+  # the closures safe; -1 means it was not ours to tear down.
+  rs.add("            if rc == 0 {\n")
+  rs.add(
+    "                // C broker has finished dispatching; safe to free closures.\n"
+  )
+  rs.add("                drop_cbor_event_holders_for_ctx(self.ctx);\n")
+  rs.add("            }\n")
   rs.add("            self.ctx = 0;\n")
   rs.add("        }\n")
   rs.add("    }\n\n")

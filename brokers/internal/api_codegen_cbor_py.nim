@@ -956,8 +956,15 @@ proc generateCborPyFile*(
   py.add(
     "        \"\"\"Tear down the library context. Safe to call multiple times.\"\"\"\n"
   )
+  # -2: called from inside one of this context's own callbacks — the library
+  # refused (it would join the calling thread). No-op: keep the ctx and the
+  # handlers so __del__ / a later shutdown() from another thread tears down.
   py.add("        if self._ctx:\n")
-  py.add("            _LIB." & p & "shutdown(self._ctx)\n")
+  py.add(
+    "            if _LIB." & p & "shutdown(self._ctx) == " & $ApiShutdownOnLibThread &
+      ":\n"
+  )
+  py.add("                return\n")
   py.add("            self._ctx = 0\n")
   for ev in eventEntries:
     if not isEmittablePayload(ev.typeName):

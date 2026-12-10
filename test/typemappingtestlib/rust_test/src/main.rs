@@ -386,6 +386,37 @@ fn test_void_ping_event() {
     lib.shutdown();
 }
 
+// shutdown() from inside the context's own callback: the library refuses (-2,
+// it would join the calling delivery thread). The wrapper must be a full no-op
+// there — keep the ctx and NOT drop the event closures (the running callback
+// is one of them) — so a later shutdown() from this thread tears down.
+fn test_shutdown_from_own_callback_keeps_context() {
+    let mut lib = Typemappingtestlib::new();
+    let _ = lib.create_context();
+    let ctx = lib.ctx();
+
+    // The callback needs `&mut lib`. Sound here: this thread does not touch
+    // `lib` again until the callback has stored its result.
+    let lib_addr = &mut lib as *mut Typemappingtestlib as usize;
+    let after: SafeList<u32> = list_new();
+    let after_cb = after.clone();
+    lib.on_void_ping(move || {
+        let owner = unsafe { &mut *(lib_addr as *mut Typemappingtestlib) };
+        owner.shutdown();
+        list_push(&after_cb, owner.ctx());
+    });
+
+    let _ = lib.void_action_request("trigger".to_string()); // provider emits VoidPing
+    let after_w = after.clone();
+    check!(wait_for_default(|| list_size(&after_w) >= 1));
+
+    check_eq!(after.lock().unwrap()[0], ctx); // refused: ctx kept
+    check!(lib.valid_context());
+    check!(lib.void_action_request("go".to_string()).is_ok());
+    lib.shutdown();
+    check!(!lib.valid_context());
+}
+
 // ===========================================================================
 // TestEvents
 // ===========================================================================
@@ -3256,6 +3287,10 @@ fn main() {
     run_test("test_primitive_simple_int_event", test_primitive_simple_int_event);
     run_test("test_void_action_request", test_void_action_request);
     run_test("test_void_ping_event", test_void_ping_event);
+    run_test(
+        "test_shutdown_from_own_callback_keeps_context",
+        test_shutdown_from_own_callback_keeps_context,
+    );
 
     println!("\n--- TestContextSeparation ---");
     run_test("test_context_independent_counters", test_context_independent_counters);

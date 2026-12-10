@@ -410,6 +410,30 @@ static void test_void_ping_event() {
     lib.shutdown();
 }
 
+// shutdown() from inside the context's own callback: the library refuses (-2,
+// it would join the calling delivery thread). The wrapper must keep ctx_ so a
+// later shutdown() from this thread still tears the context down.
+static void test_shutdown_from_own_callback_keeps_context() {
+    Typemappingtestlib lib;
+    lib.createContext();
+    const uint32_t ctx = lib.ctx();
+
+    std::atomic<uint32_t> ctxAfter{0xFFFFFFFFu};
+    lib.onVoidPing([&ctxAfter](Typemappingtestlib& owner) {
+        owner.shutdown();
+        ctxAfter.store(owner.ctx());
+    });
+
+    lib.voidActionRequest("trigger"); // provider emits VoidPing
+    waitFor([&] { return ctxAfter.load() != 0xFFFFFFFFu; });
+
+    CHECK_EQ(ctxAfter.load(), ctx); // refused: ctx kept
+    CHECK(lib.validContext());
+    CHECK(lib.voidActionRequest("go").isOk());
+    lib.shutdown();
+    CHECK(!lib.validContext());
+}
+
 // ============================================================================
 // TestContextSeparation
 // ============================================================================
@@ -2929,6 +2953,7 @@ int main() {
     RUN(test_primitive_simple_int_event);
     RUN(test_void_action_request);
     RUN(test_void_ping_event);
+    RUN(test_shutdown_from_own_callback_keeps_context);
 
     printf("\n--- TestContextSeparation ---\n");
     RUN(test_context_independent_counters);

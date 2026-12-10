@@ -612,12 +612,24 @@ proc generateCborGoFile*(
   g.add("func (l *" & className & ") Ctx() uint32 { return uint32(l.ctx) }\n\n")
 
   g.add("func (l *" & className & ") Close() {\n")
-  g.add("\tl.mu.Lock()\n\tdefer l.mu.Unlock()\n")
-  g.add("\tif l.ctx != 0 {\n")
-  g.add("\t\tC." & p & "shutdown(l.ctx)\n")
-  g.add("\t\tdropCborHandlesForCtx(l.ctx)\n")
-  g.add("\t\tl.ctx = 0\n")
-  g.add("\t}\n")
+  # `l.mu` is NOT held across the C shutdown: it joins the delivery thread,
+  # and a callback running there may itself call Close() — holding the lock
+  # would deadlock the two.
+  g.add("\tl.mu.Lock()\n")
+  g.add("\tctx := l.ctx\n")
+  g.add("\tl.mu.Unlock()\n")
+  g.add("\tif ctx == 0 { return }\n")
+  g.add("\trc := C." & p & "shutdown(ctx)\n")
+  # -2: called from inside one of this context's own callbacks — the library
+  # refused (it would join the calling thread). No-op: keep the ctx and the
+  # handles so the finalizer / a later Close() tears down.
+  g.add("\tif rc == " & $ApiShutdownOnLibThread & " { return }\n")
+  g.add("\tl.mu.Lock()\n")
+  # Only the call that actually tore the context down (0) drops the handles:
+  # on -1 a concurrent Close() may still be joining callbacks that use them.
+  g.add("\tif rc == 0 { dropCborHandlesForCtx(ctx) }\n")
+  g.add("\tif l.ctx == ctx { l.ctx = 0 }\n")
+  g.add("\tl.mu.Unlock()\n")
   g.add("}\n\n")
 
   # ---- Internal call helper ----------------------------------------------

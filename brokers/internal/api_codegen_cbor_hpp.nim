@@ -1992,7 +1992,14 @@ proc generateCborCppHeaderFile*(
   for ev in mainEvents:
     let dispatcherMember = ev.apiName & "Dispatcher_"
     h.add("  if (" & dispatcherMember & ") " & dispatcherMember & "->clear();\n")
-  h.add("  if (ctx_) { " & p & "shutdown(ctx_); ctx_ = 0; }\n")
+  # -2: called from inside one of this context's own callbacks. The library
+  # refused (it would join the calling thread); keep ctx_ so the destructor or
+  # a later shutdown() from another thread still tears the context down. The
+  # dispatchers above are already detached either way.
+  h.add("  if (ctx_) {\n")
+  h.add("    if (" & p & "shutdown(ctx_) == " & $ApiShutdownOnLibThread & ") return;\n")
+  h.add("    ctx_ = 0;\n")
+  h.add("  }\n")
   h.add("}\n\n")
 
   # ---- Per-request method implementations ----
